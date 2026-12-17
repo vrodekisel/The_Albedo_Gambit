@@ -28,6 +28,7 @@ namespace AlbedoGambit.Prototype
         public Text[] abilityLabels;
         public HeroArt[] heroes;
         private BattlePrototypeController combat;
+        private readonly Text[] allyStatus = new Text[4];
         private readonly Image[] manaSegments = new Image[3];
         private bool wired;
         private Text endTurnLabel;
@@ -56,7 +57,24 @@ namespace AlbedoGambit.Prototype
                     endTurnLabel.resizeTextMinSize = 12;
                     endTurnLabel.resizeTextMaxSize = endTurnLabel.fontSize;
                 }
-                for (int i = 0; i < 4; i++) { int actor = i; heroButtons[i].onClick.AddListener(() => Inspect(actor)); }
+                for (int i = 0; i < 4; i++)
+                {
+                    int actor = i;
+                    heroButtons[i].onClick.AddListener(() => Inspect(actor));
+                    var label = new GameObject("Ally status", typeof(RectTransform), typeof(Text)).GetComponent<Text>();
+                    label.transform.SetParent(heroButtons[i].transform, false);
+                    label.rectTransform.anchorMin = Vector2.zero;
+                    label.rectTransform.anchorMax = new Vector2(1, .25f);
+                    label.rectTransform.sizeDelta = Vector2.zero;
+                    label.rectTransform.anchoredPosition = Vector2.zero;
+                    label.font = healthLabel.font;
+                    label.fontSize = 20;
+                    label.alignment = TextAnchor.MiddleCenter;
+                    label.raycastTarget = false;
+                    var outline = label.gameObject.AddComponent<Outline>();
+                    outline.effectColor = Color.black;
+                    allyStatus[i] = label;
+                }
                 for (int i = 0; i < 3; i++) { int slot = i; abilityButtons[i].onClick.AddListener(() => PreviewAbility(slot)); }
                 menuButton.onClick.AddListener(ToggleMenu);
                 resumeButton.onClick.AddListener(ToggleMenu);
@@ -85,6 +103,11 @@ namespace AlbedoGambit.Prototype
                 return;
             }
             Notice(heroes[party.SelectedIndex].abilities[slot] + " — not implemented yet");
+        }
+        public void ShowSupport(int hero, int slot, int hp)
+        {
+            string effect = slot == 1 ? "Shielded" : slot == 2 ? "Revived" : "Healed";
+            Notice($"{effect} {heroes[hero].name} · {hp} HP");
         }
         public void ShowAbilityHit(int enemy, int health, int charge)
         { Notice("Enemy " + (enemy - 3) + ": " + health + " / 100 HP  ·  Ultimate " + charge + " / 3"); }
@@ -127,7 +150,7 @@ namespace AlbedoGambit.Prototype
             var pr = portrait.rectTransform;
             pr.anchoredPosition = new Vector2(382 * crop.z, -(innerY + innerH * crop.w));
             pr.sizeDelta = new Vector2(382 * crop.x, innerH * crop.y);
-            healthLabel.text = "Health   " + state.HealthOf(selected) + " / " + state.MaxHealth;
+            healthLabel.text = (state.HasShield(selected) ? "Shield   " : "Health   ") + state.HealthOf(selected) + " / " + state.MaxHealth;
             float healthRatio = state.HealthOf(selected) / (float)state.MaxHealth;
             healthFill.rectTransform.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 382 * healthRatio);
             healthFill.enabled = healthRatio > 0;
@@ -140,11 +163,15 @@ namespace AlbedoGambit.Prototype
             hint.text = state.OrderedEnemyMovement
                 ? party.IsBattleMoving ? "Action in progress"
                 : party.ChoosingFusionPartner ? "Click the highlighted partner"
+                : party.ChoosingRescue ? "Choose a KO ally on a clear diagonal"
+                : party.IsAimingAbility && !party.ChoosingFusionEnemy && state.UsesJosephSkills(selected) ? "Choose yourself or an ally on a clear diagonal"
                 : party.IsAimingAbility ? "Click a highlighted enemy"
-                : selected < 2 && state.CanAct(selected) && !state.ActionSpent && state.UltimateChargeOf(selected) == 3 && !state.CanFuse(selected)
+                : selected < 3 && state.CanAct(selected) && state.UltimateChargeOf(selected) == 3 && (state.MovementSpent || state.ActionSpent)
+                    ? "Fusion requires an unused move and action"
+                : selected < 3 && state.CanAct(selected) && !state.ActionSpent && state.UltimateChargeOf(selected) == 3 && !state.CanFuse(selected)
                     ? "Fusion: partner must be awake and reachable"
                 : state.CanFuse(selected) && state.AbilityTargets(selected, 2) == 0
-                    ? "Fusion: no enemy in line from partner"
+                    ? "Fusion: no valid target"
                 : "Choose an ability or a move"
                 : "Abilities not implemented yet";
             turnLabel.text = state.Side == BattleSide.Enemy
@@ -172,18 +199,27 @@ namespace AlbedoGambit.Prototype
                 var rect = (RectTransform)heroButtons[actor].transform;
                 float size = actor == selected ? 197 : 127;
                 rect.anchoredPosition = new Vector2(x, -24); rect.sizeDelta = new Vector2(size, size);
+                if (allyStatus[actor] != null)
+                {
+                    bool down = state.IsKnockedOut(actor);
+                    allyStatus[actor].text = down ? "KO" : state.HasShield(actor) ? "SHIELD" : "";
+                    allyStatus[actor].color = down ? new Color(1f, .55f, .45f) : Color.cyan;
+                }
                 heroButtons[actor].interactable = !party.IsBattleMoving && state.CanSelect(actor);
                 x += size + 30;
             }
             for (int i = 0; i < 3; i++)
             {
-                abilityIcons[i].sprite = i < 2 && state.UsesMiaSkills(selected) ? heroes[1].icons[i] : art.icons[i];
-                abilityLabels[i].text = state.OrderedEnemyMovement && i == 2 && selected < 2 ? "Fusion"
+                bool support = i < 2 && state.UsesJosephSkills(selected);
+                abilityIcons[i].sprite = support ? heroes[2].icons[i]
+                    : i < 2 && state.UsesMiaSkills(selected) ? heroes[1].icons[i] : art.icons[i];
+                abilityLabels[i].text = state.OrderedEnemyMovement && i == 2 && selected < 3 ? "Fusion"
+                    : support ? (i == 0 ? "Heal" : "Shield")
                     : state.OrderedEnemyMovement && i < 2 && state.UsesMiaSkills(selected) ? heroes[1].abilities[i]
                     : state.OrderedEnemyMovement && i < 2 ? "Orb " + (i + 1) : art.abilities[i];
                 abilityBackgrounds[i].color = art.color;
                 abilityButtons[i].interactable = state.Result == BattleResult.Ongoing && !party.IsBattleMoving && !paused && state.Phase == BattlePhase.Battle &&
-                    state.Side == BattleSide.Player && (!state.OrderedEnemyMovement && i == 2 || i == 2 && state.AbilityTargets(selected, 2) != 0 || i < 2 && !state.ActionSpent);
+                    state.Side == BattleSide.Player && (!state.OrderedEnemyMovement && i == 2 || i == 2 && state.AbilityTargets(selected, 2) != 0 || i < 2 && !state.ActionSpent && (!support || state.AbilityTargets(selected, i) != 0));
             }
         }
         public bool PointerOverUI(Vector2 position)

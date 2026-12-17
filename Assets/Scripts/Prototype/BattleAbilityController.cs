@@ -15,10 +15,12 @@ namespace AlbedoGambit.Prototype
         private enum FusionStep { None, Approach, Return }
         private FusionStep fusionStep;
         private Vector3 home, partner;
-        private bool partnerChosen;
-        public bool ChoosingFusionEnemy => IsAiming && aimingSlot == 2 && partnerChosen;
-        public bool ChoosingPartner => IsAiming && aimingSlot == 2 && !partnerChosen;
-        public ulong Targets => ChoosingPartner ? 1UL << party.Battle.CellOf(1 - party.SelectedIndex) : party.Battle.AbilityTargets(party.SelectedIndex, aimingSlot);
+        private int partnerIndex = -1;
+        private bool JosephFusion => actor == 2 || partnerIndex == 2;
+        public bool ChoosingRescue => IsAiming && aimingSlot == 2 && partnerIndex >= 0 && JosephFusion;
+        public bool ChoosingFusionEnemy => IsAiming && aimingSlot == 2 && partnerIndex >= 0 && !JosephFusion;
+        public bool ChoosingPartner => IsAiming && aimingSlot == 2 && partnerIndex < 0;
+        public ulong Targets => ChoosingPartner ? party.Battle.FusionPartners(party.SelectedIndex) : party.Battle.AbilityTargets(party.SelectedIndex, aimingSlot, partnerIndex);
         private const float FlightSeconds = .45f;
         public bool IsAiming { get; private set; }
         private int aimingSlot = -1;
@@ -33,8 +35,8 @@ namespace AlbedoGambit.Prototype
             var state = party.Battle;
             if (!state.OrderedEnemyMovement || !state.CanAct(party.SelectedIndex) || state.ActionSpent) return false;
             if (IsAiming && aimingSlot == slot) { Cancel(); return true; }
-            if ((slot == 2 || slot == 1 && state.UsesMiaSkills(party.SelectedIndex)) && state.AbilityTargets(party.SelectedIndex, slot) == 0) return false;
-            partnerChosen = false;
+            if ((slot == 2 || state.UsesJosephSkills(party.SelectedIndex) || slot == 1 && state.UsesMiaSkills(party.SelectedIndex)) && state.AbilityTargets(party.SelectedIndex, slot) == 0) return false;
+            partnerIndex = -1;
             aimingSlot = slot;
             IsAiming = true;
             return true;
@@ -48,8 +50,8 @@ namespace AlbedoGambit.Prototype
             actor = party.SelectedIndex;
             if (ChoosingPartner)
             {
-                if (targetCell != state.CellOf(1 - actor) || !state.CanFuse(actor)) return false;
-                partnerChosen = true;
+                if (!state.HasCell(targetCell) || (Targets & (1UL << targetCell)) == 0) return false;
+                partnerIndex = state.OccupantAt(targetCell);
                 return true;
             }
             return Fire(actor, targetCell);
@@ -66,11 +68,13 @@ namespace AlbedoGambit.Prototype
             var state = party.Battle;
             actor = participant;
             if (targetCell < 0 || targetCell >= 64 ||
-                ((actor < 4 ? state.AbilityTargets(actor, aimingSlot) : state.AttackTargets(actor)) & (1UL << targetCell)) == 0) return false;
+                ((actor < 4 ? state.AbilityTargets(actor, aimingSlot, partnerIndex) : state.AttackTargets(actor)) & (1UL << targetCell)) == 0) return false;
             target = targetCell;
             IsAiming = false;
             firingSlot = aimingSlot;
             aimingSlot = -1;
+            if (actor < 4 && firingSlot != 2 && state.UsesJosephSkills(actor) && target == state.CellOf(actor))
+                return ApplySupport();
             if (actor < 4 && firingSlot == 1 && state.UsesMiaSkills(actor))
             {
                 if (!state.TryAbility(actor, firingSlot, target)) return false;
@@ -81,7 +85,7 @@ namespace AlbedoGambit.Prototype
             if (firingSlot == 2)
             {
                 home = party.Members[actor].Body.position;
-                partner = party.Members[1 - actor].Body.position;
+                partner = party.Members[partnerIndex].Body.position;
                 fusionStep = FusionStep.Approach;
                 elapsed = 0;
                 return true;
@@ -109,6 +113,16 @@ namespace AlbedoGambit.Prototype
             party.Hud?.ShowAbilityFlight();
         }
 
+
+        private bool ApplySupport()
+        {
+            var state = party.Battle;
+            if (!state.TryAbility(actor, firingSlot, target, partnerIndex)) return false;
+            int ally = state.OccupantAt(target);
+            party.Hud?.ShowSupport(ally, firingSlot, state.HealthOf(ally));
+            return true;
+        }
+
         public void TickAbility(float dt)
         {
             if (fusionStep != FusionStep.None)
@@ -132,12 +146,21 @@ namespace AlbedoGambit.Prototype
                 + Vector3.up * Mathf.Sin(Mathf.PI * t) * .45f;
             if (t < 1) return;
             Destroy(projectile); projectile = null;
-            int victim = party.Battle.OccupantAt(target);
-            if (actor < 4 ? party.Battle.TryAbility(actor, firingSlot, target) : party.Battle.TryAttack(actor, target))
+            if (actor < 4 && (firingSlot == 2 ? JosephFusion : party.Battle.UsesJosephSkills(actor)))
             {
-                if (firingSlot == 2) GetComponent<BattleBoardView>()?.FlashStrike(target, true);
-                if (actor < 4) party.Hud?.ShowAbilityHit(victim, party.Battle.HealthOf(victim), party.Battle.UltimateChargeOf(actor));
-                else party.Hud?.ShowEnemyHit(victim, party.Battle.HealthOf(victim));
+                ApplySupport();
+            }
+            else
+            {
+                int victim = party.Battle.OccupantAt(target);
+                bool hit = actor < 4 ? party.Battle.TryAbility(actor, firingSlot, target, partnerIndex)
+                    : party.Battle.TryAttack(actor, target);
+                if (hit)
+                {
+                    if (firingSlot == 2) GetComponent<BattleBoardView>()?.FlashStrike(target, true);
+                    if (actor < 4) party.Hud?.ShowAbilityHit(victim, party.Battle.HealthOf(victim), party.Battle.UltimateChargeOf(actor));
+                    else party.Hud?.ShowEnemyHit(victim, party.Battle.HealthOf(victim));
+                }
             }
             if (firingSlot == 2) { fusionStep = FusionStep.Return; elapsed = 0; }
             else actor = target = -1;
@@ -145,6 +168,7 @@ namespace AlbedoGambit.Prototype
 
         public void Cancel()
         {
+            partnerIndex = -1;
             IsAiming = false;
             aimingSlot = -1;
             if (projectile != null) Destroy(projectile);

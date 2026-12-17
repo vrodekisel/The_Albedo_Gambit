@@ -54,6 +54,7 @@ namespace AlbedoGambit.Prototype
         public ulong AvailableMoves => IsBattleMoving ? 0 : battle.MoveTargets(selected);
         public ulong AvailableAttackTargets => abilityController != null && abilityController.IsAiming && !IsBattleMoving
             ? abilityController.Targets : 0;
+        public bool ChoosingRescue => abilityController != null && abilityController.ChoosingRescue;
         public bool ChoosingFusionEnemy => abilityController != null && abilityController.ChoosingFusionEnemy;
         public bool ChoosingFusionPartner => abilityController != null && abilityController.ChoosingPartner;
         public bool IsAimingAbility => abilityController != null && abilityController.IsAiming;
@@ -424,7 +425,8 @@ namespace AlbedoGambit.Prototype
             battle.ConfigurePrototype(enemies != null && enemies.MovementEnabled ? 100 : 3,
                 enemies != null && enemies.MovementEnabled ? (gameObject.scene.name == "ChessRoomBlockout" ? 40 : 30) : 1,
                 enemies != null && enemies.MovementEnabled && gameObject.scene.name == "ChessRoomBlockout" ? SelectedEnemyDamage : -1);
-            int[] starts = training ? new[] { 9, 25, 15, 47, 13, 29, 43, 61 }
+            // Training starts with adjacent partners and a firing line from either cell.
+            int[] starts = training ? new[] { 9, 17, 15, 47, 13, 21, 43, 61 }
                 : enemies != null && enemies.MovementEnabled ? new[] { 23, 31, 39, 47, 16, 24, 32, 40 }
                 : enemies != null ? new[] { 23, 39, 31, 47, 16, 24, 32, 40 } : new[] { 23, 39, 31, 47 };
             if (!battle.TryBeginPlacement(board.ActiveMask, board.BlockedMask, starts, enemies != null && enemies.MovementEnabled, training ? null : explorationHealth, training))

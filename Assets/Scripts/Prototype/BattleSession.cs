@@ -14,8 +14,11 @@ namespace AlbedoGambit.Prototype
         private readonly int[] memberCells = new int[8];
         private readonly int[] health = new int[8];
         private readonly int[] ultimateCharge = new int[8];
-        private bool borrowedPending, borrowedActive;
-        public bool UsesMiaSkills(int member) => member == 1 || member == 0 && borrowedActive;
+        private int borrowedPending, borrowedActive;
+        private readonly bool[] shields = new bool[4];
+        public bool HasShield(int member) => member >= 0 && member < 4 && shields[member];
+        public bool UsesJosephSkills(int member) => OrderedEnemyMovement && (member == 2 || member == 0 && borrowedActive == 2);
+        public bool UsesMiaSkills(int member) => member == 1 || member == 0 && borrowedActive == 1;
         private int nextEnemy;
         private int nextPlayerSlot;
         public bool OrderedEnemyMovement { get; private set; }
@@ -83,7 +86,7 @@ namespace AlbedoGambit.Prototype
                 if ((active & bit) == 0 || (blocked & bit) != 0 || (used & bit) != 0) return false;
                 used |= bit;
             }
-            borrowedPending = borrowedActive = false;
+            borrowedPending = borrowedActive = 0;
             ClearOccupancy();
             OrderedEnemyMovement = orderedEnemyMovement && starts.Length == 8;
             IsTraining = training;
@@ -168,12 +171,13 @@ namespace AlbedoGambit.Prototype
             MovementSpent = ActionSpent = false;
             IsTraining = false; OrderedEnemyMovement = false; nextPlayerSlot = 0;
             activeCells = blockedCells = 0;
-            borrowedPending = borrowedActive = false;
+            borrowedPending = borrowedActive = 0;
             ClearOccupancy();
         }
 
         private void ClearOccupancy()
         {
+            Array.Clear(shields, 0, shields.Length);
             for (int i = 0; i < occupants.Length; i++) occupants[i] = -1;
             for (int i = 0; i < memberCells.Length; i++) { memberCells[i] = -1; health[i] = 0; ultimateCharge[i] = 0; }
         }
@@ -190,35 +194,67 @@ namespace AlbedoGambit.Prototype
             if (!CanAct(member) || MovementSpent) return 0;
             ulong mask = 0;
             for (int cell = 0; cell < 64; cell++)
-                if (OccupantAt(cell) < 0 && Reachable(member, cell, false)) mask |= 1UL << cell;
+                if (OccupantAt(cell) < 0 && Reachable(member, cell)) mask |= 1UL << cell;
             return mask;
         }
         public ulong AttackTargets(int member)
         {
-            if (!CanAct(member) || ActionSpent) return 0;
+            if (!CanAct(member) || ActionSpent || UsesJosephSkills(member)) return 0;
             ulong mask = 0;
             for (int target = 0; target < ParticipantCount; target++)
-                if (!SameTeam(member, target) && !IsKnockedOut(target) && Reachable(member, CellOf(target), true))
+                if (!SameTeam(member, target) && !IsKnockedOut(target) && Reachable(member, CellOf(target)))
                     mask |= 1UL << CellOf(target);
             return mask;
         }
-        public bool CanFuse(int member)
+        private bool CanJoin(int member, int partner)
         {
-            return OrderedEnemyMovement && (member == 0 || member == 1) && CanAct(member)
-                && !ActionSpent && ultimateCharge[member] == 3
-                && !IsKnockedOut(1 - member) && Reachable(member, CellOf(1 - member), false);
+            return OrderedEnemyMovement && CanAct(member) && !MovementSpent && !ActionSpent
+                && ultimateCharge[member] == 3 && !IsKnockedOut(partner)
+                && ((member == 0 && (partner == 1 || partner == 2)) ||
+                    (partner == 0 && (member == 1 || member == 2)))
+                && Reachable(member, CellOf(partner));
+        }
+
+        public bool CanFuse(int member) => CanJoin(member, 0) || CanJoin(member, 1) || CanJoin(member, 2);
+
+        public ulong FusionPartners(int member)
+        {
+            ulong mask = 0;
+            for (int partner = 0; partner <= 2; partner++)
+                if (CanJoin(member, partner) && AbilityTargets(member, 2, partner) != 0)
+                    mask |= 1UL << CellOf(partner);
+            return mask;
         }
 
         private static int Distance(int a, int b) =>
             Math.Max(Math.Abs(a % 8 - b % 8), Math.Abs(a / 8 - b / 8));
 
-        public ulong AbilityTargets(int member, int slot)
+        public ulong AbilityTargets(int member, int slot, int partner = -1)
         {
             if (!CanAct(member) || ActionSpent || slot < 0 || slot > 2) return 0;
             bool fusion = slot == 2;
-            if (fusion && !CanFuse(member)) return 0;
+            if (fusion && partner < 0)
+                return AbilityTargets(member, slot, 0) | AbilityTargets(member, slot, 1) | AbilityTargets(member, slot, 2);
+            if (fusion && !CanJoin(member, partner)) return 0;
+            if (fusion ? member == 2 || partner == 2 : UsesJosephSkills(member))
+            {
+                ulong allies = 0;
+                for (int i = 0; i < 4; i++)
+                {
+                    int cell = CellOf(i);
+                    if (fusion)
+                    {
+                        // The initiator has left their cell to join the partner.
+                        if (!IsKnockedOut(i) || !Reachable(partner, cell, ChessRole.Bishop, CellOf(member))) continue;
+                    }
+                    else if (IsKnockedOut(i) || (slot == 0 ? health[i] == MaxHealth : shields[i])
+                        || (i != member && !Reachable(member, cell, ChessRole.Bishop))) continue;
+                    allies |= 1UL << cell;
+                }
+                return allies;
+            }
             if (!fusion && !UsesMiaSkills(member)) return AttackTargets(member);
-            int source = CellOf(fusion ? 1 - member : member);
+            int source = CellOf(fusion ? partner : member);
             ulong result = 0;
             for (int enemy = 4; enemy < ParticipantCount; enemy++)
             {
@@ -240,38 +276,61 @@ namespace AlbedoGambit.Prototype
             return true;
         }
 
-        public bool TryAbility(int member, int slot, int target)
+        public bool TryAbility(int member, int slot, int target, int partner = -1)
         {
-            if (!Contains(AbilityTargets(member, slot), target)) return false;
+            if (slot == 2 && partner < 0)
+                partner = member != 0 ? 0 : OccupantAt(target) >= 4 ? 1 : 2;
+            if (!Contains(AbilityTargets(member, slot, partner), target)) return false;
+            if (slot == 2 ? member == 2 || partner == 2 : UsesJosephSkills(member))
+            {
+                int ally = OccupantAt(target);
+                if (slot == 1) shields[ally] = true;
+                else health[ally] = Math.Min(MaxHealth, health[ally] + 40);
+                FinishAbility(member, slot, partner);
+                return true;
+            }
             if (slot != 2 && !UsesMiaSkills(member)) return TryAttack(member, target);
             bool fusion = slot == 2;
             int center = slot == 1 ? CellOf(member) : target;
             for (int i = 0; i < ParticipantCount; i++)
             {
                 // During fusion both participants stand on the receiving partner's cell.
-                int cell = fusion && i == member ? CellOf(1 - member) : CellOf(i);
+                int cell = fusion && i == member ? CellOf(partner) : CellOf(i);
                 if (slot == 0 ? cell != target : Distance(center, cell) > 1) continue;
                 if (slot == 1 && i == member) continue;
-                health[i] = Math.Max(0, health[i] - (i < 4 ? AttackDamage / 2 : AttackDamage));
+                Damage(i, i < 4 ? AttackDamage / 2 : AttackDamage);
             }
+            FinishAbility(member, slot, partner);
+            return true;
+        }
+
+        private void Damage(int victim, int amount)
+        {
+            if (amount <= 0) return;
+            if (HasShield(victim)) shields[victim] = false;
+            else health[victim] = Math.Max(0, health[victim] - amount);
+        }
+
+        private void FinishAbility(int member, int slot, int partner)
+        {
+            bool fusion = slot == 2;
             ActingMember = member;
             ActionSpent = true;
             ultimateCharge[member] = fusion ? 0 : Math.Min(3, ultimateCharge[member] + 1);
-            if (fusion) { MovementSpent = true; borrowedPending = true; }
+            if (fusion) { MovementSpent = true; borrowedPending = Math.Max(member, partner); }
             UpdateResult();
-            return true;
         }
 
         // Baseline geometry, deliberately not the research cache or lazy composite generator.
         // Straight movement and attack rays stop at every participant, including KO bodies.
         // The knight jumps over intermediate cells but cannot land on an occupied cell.
-        private bool Reachable(int member, int target, bool attack)
+        private bool Reachable(int member, int target, ChessRole? trajectory = null, int vacatedCell = -1)
         {
             int origin = CellOf(member);
             if (origin < 0 || target == origin || IsBlocked(target)) return false;
             int dx = target % 8 - origin % 8, dy = target / 8 - origin / 8;
             int ax = Math.Abs(dx), ay = Math.Abs(dy);
-            switch (RoleOf(member))
+            switch (trajectory ?? RoleOf(member))
             {
                 case ChessRole.King: return Math.Max(ax, ay) == 1;
                 case ChessRole.Knight: return ax * ay == 2;
@@ -283,7 +342,7 @@ namespace AlbedoGambit.Prototype
             {
                 int cell = (origin / 8 + sy * i) * 8 + origin % 8 + sx * i;
                 if (IsBlocked(cell)) return false;
-                if (OccupantAt(cell) >= 0) return false;
+                if (cell != vacatedCell && OccupantAt(cell) >= 0) return false;
             }
             return true;
         }
@@ -302,7 +361,7 @@ namespace AlbedoGambit.Prototype
             ActingMember = member;
             if (member < 4) SelectedMember = member;
             int target = OccupantAt(targetCell);
-            health[target] = Math.Max(0, health[target] - (member < 4 ? AttackDamage : EnemyAttackDamage));
+            Damage(target, member < 4 ? AttackDamage : EnemyAttackDamage);
             if (member < 4) ultimateCharge[member] = Math.Min(3, ultimateCharge[member] + 1);
             ActionSpent = true;
             UpdateResult();
@@ -310,7 +369,7 @@ namespace AlbedoGambit.Prototype
         }
         private void UpdateResult()
         {
-            if (health[0] == 0) borrowedPending = borrowedActive = false;
+            if (health[0] == 0) borrowedPending = borrowedActive = 0;
             bool playerAlive = false, enemyAlive = false;
             for (int i = 0; i < ParticipantCount; i++)
                 if (health[i] > 0) { if (i < 4) playerAlive = true; else enemyAlive = true; }
@@ -322,7 +381,7 @@ namespace AlbedoGambit.Prototype
             if (Phase != BattlePhase.Battle || Side != BattleSide.Player || Result != BattleResult.Ongoing) return false;
             MovementSpent = ActionSpent = false; ActingMember = -1;
             if (ParticipantCount == 4) { PlayerTurn++; return true; }
-            borrowedActive = false;
+            borrowedActive = 0;
             BeginEnemyTurn();
             if (IsTraining) CompleteEnemyTurn();
             return true;
@@ -353,7 +412,7 @@ namespace AlbedoGambit.Prototype
                     int candidate = (nextPlayerSlot + i) % 4;
                     if (IsKnockedOut(candidate)) continue;
                     SelectedMember = candidate;
-                    if (candidate == 0) { borrowedActive = borrowedPending; borrowedPending = false; }
+                    if (candidate == 0) { borrowedActive = borrowedPending; borrowedPending = 0; }
                     nextPlayerSlot = (candidate + 1) % 4;
                     break;
                 }
