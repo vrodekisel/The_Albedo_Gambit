@@ -205,7 +205,7 @@ namespace AlbedoGambit.Prototype
         public bool CanFuse(int member)
         {
             return OrderedEnemyMovement && (member == 0 || member == 1) && CanAct(member)
-                && !MovementSpent && !ActionSpent && ultimateCharge[member] == 3
+                && !ActionSpent && ultimateCharge[member] == 3
                 && !IsKnockedOut(1 - member) && Reachable(member, CellOf(1 - member), false);
         }
 

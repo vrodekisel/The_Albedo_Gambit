@@ -140,7 +140,12 @@ namespace AlbedoGambit.Prototype
             hint.text = state.OrderedEnemyMovement
                 ? party.IsBattleMoving ? "Action in progress"
                 : party.ChoosingFusionPartner ? "Click the highlighted partner"
-                : party.IsAimingAbility ? "Click a highlighted enemy" : "Choose an ability or a move"
+                : party.IsAimingAbility ? "Click a highlighted enemy"
+                : selected < 2 && state.CanAct(selected) && !state.ActionSpent && state.UltimateChargeOf(selected) == 3 && !state.CanFuse(selected)
+                    ? "Fusion: partner must be awake and reachable"
+                : state.CanFuse(selected) && state.AbilityTargets(selected, 2) == 0
+                    ? "Fusion: no enemy in line from partner"
+                : "Choose an ability or a move"
                 : "Abilities not implemented yet";
             turnLabel.text = state.Side == BattleSide.Enemy
                 ? "Enemy turn  ·  " + state.RoleOf(state.ActingMember)
